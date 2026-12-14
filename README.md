@@ -1,0 +1,2 @@
+# zomboid-mapguessr
+Zomboid Mapguessr
