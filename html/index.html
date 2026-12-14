@@ -1,0 +1,663 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MapGuessr — Edición Deep Zoom (pzmap2dzi)</title>
+  <script src="openseadragon/openseadragon.js"></script>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    html, body { height: 100%; margin: 0; background: #0f1115; color: #f3f4f6; font-family: system-ui, -apple-system, sans-serif; overflow: hidden; }
+    #osd-play, #osd-edit { background: #090a0d; }
+    .pin-marker {
+      width: 20px; height: 20px; border-radius: 50%; border: 3px solid #ffffff;
+      box-shadow: 0 2px 10px rgba(0,0,0,0.8); transform: translate(-50%, -50%);
+      pointer-events: none;
+    }
+    .pin-guess { background: #3b82f6; }
+    .pin-actual { background: #10b981; }
+    #photo-viewport { cursor: grab; user-select: none; }
+    #photo-viewport:active { cursor: grabbing; }
+  </style>
+</head>
+<body class="flex flex-col h-screen">
+
+  <!-- Barra superior -->
+  <header class="h-14 bg-zinc-900 border-b border-zinc-800 px-4 flex items-center justify-between shrink-0 z-30">
+    <div class="flex items-center gap-3">
+      <div class="w-8 h-8 rounded-lg bg-emerald-600 flex items-center justify-center font-bold text-white shadow">M</div>
+      <div>
+        <h1 class="font-bold text-base leading-tight tracking-tight">MapGuessr <span class="text-xs font-normal text-emerald-400 ml-1">OpenSeadragon / DZI</span></h1>
+        <p id="map-status" class="text-[11px] text-zinc-400">Cargando mapa...</p>
+      </div>
+    </div>
+
+    <!-- Modos -->
+    <div class="flex items-center bg-zinc-950 p-1 rounded-lg border border-zinc-800">
+      <button id="tab-play" onclick="switchMode('play')" class="px-3.5 py-1.5 rounded-md text-xs font-semibold bg-emerald-600 text-white transition">Jugar</button>
+      <button id="tab-edit" onclick="switchMode('edit')" class="px-3.5 py-1.5 rounded-md text-xs font-semibold text-zinc-400 hover:text-white transition">Crear / Editar Retos</button>
+    </div>
+
+    <!-- Exportar / Importar -->
+    <div class="flex items-center gap-2">
+      <label class="cursor-pointer px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium border border-zinc-700 transition">
+        Importar retos.json
+        <input type="file" accept=".json" onchange="importJSON(event)" class="hidden" />
+      </label>
+      <button onclick="exportJSON()" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white transition shadow">
+        Exportar retos.json
+      </button>
+    </div>
+  </header>
+
+  <!-- CONTENIDO PRINCIPAL -->
+  <main class="flex-1 relative flex overflow-hidden">
+
+    <!-- VISTA DE JUEGO -->
+    <div id="play-view" class="flex-1 flex flex-col md:flex-row h-full w-full">
+      <!-- Panel Izquierdo: Captura a adivinar -->
+      <div class="relative w-full md:w-1/2 h-1/2 md:h-full bg-black border-b md:border-b-0 md:border-r border-zinc-800 overflow-hidden flex items-center justify-center" id="photo-viewport">
+        <img id="round-photo" src="" alt="Captura" class="max-w-none origin-center transition-transform duration-75 hidden" draggable="false" />
+        <div id="no-rounds-msg" class="text-center p-6 max-w-md">
+          <p class="text-lg font-semibold text-zinc-200 mb-2">Aún no hay rondas cargadas</p>
+          <p class="text-xs text-zinc-400 mb-4">Ve a <b>Crear / Editar Retos</b> para subir tus capturas, hacer clic en el mapa de <code>pzmap2dzi</code> y exportar tu archivo <code>retos.json</code>.</p>
+          <button onclick="switchMode('edit')" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white">Ir al Editor de Retos</button>
+        </div>
+
+        <!-- HUD -->
+        <div id="play-hud" class="hidden absolute top-3 left-3 right-3 flex items-center justify-between pointer-events-none">
+          <div class="bg-zinc-900/90 backdrop-blur border border-zinc-700/80 px-3 py-1.5 rounded-lg text-xs font-medium shadow-lg">
+            Ronda <span id="hud-round" class="font-bold text-emerald-400">1/1</span>
+          </div>
+          <div class="bg-zinc-900/90 backdrop-blur border border-zinc-700/80 px-3 py-1.5 rounded-lg text-xs font-medium shadow-lg">
+            Puntos: <span id="hud-score" class="font-bold text-amber-400">0</span>
+          </div>
+        </div>
+
+        <!-- Controles zoom foto -->
+        <div id="photo-controls" class="hidden absolute bottom-3 left-3 flex gap-1.5 bg-zinc-900/90 backdrop-blur border border-zinc-700/80 p-1 rounded-lg">
+          <button onclick="zoomPhoto(1.25)" class="w-7 h-7 rounded hover:bg-zinc-800 text-sm font-bold">+</button>
+          <button onclick="zoomPhoto(0.8)" class="w-7 h-7 rounded hover:bg-zinc-800 text-sm font-bold">-</button>
+          <button onclick="resetPhotoTransform()" class="px-2 h-7 rounded hover:bg-zinc-800 text-[11px]">Reset</button>
+        </div>
+      </div>
+
+      <!-- Panel Derecho: Mapa Deep Zoom (OpenSeadragon) -->
+      <div class="relative w-full md:w-1/2 h-1/2 md:h-full bg-zinc-950 flex flex-col">
+        <div class="relative flex-1 w-full h-full">
+          <div id="osd-play" class="w-full h-full"></div>
+          <!-- Capa SVG para la línea de distancia -->
+          <svg id="play-svg-overlay" class="absolute inset-0 w-full h-full pointer-events-none z-10">
+            <line id="result-line" x1="0" y1="0" x2="0" y2="0" stroke="#f59e0b" stroke-width="3" stroke-dasharray="6,6" class="hidden" />
+          </svg>
+        </div>
+
+        <!-- Barra inferior -->
+        <div class="bg-zinc-900 border-t border-zinc-800 p-3 flex items-center justify-between gap-3 z-20">
+          <div id="guess-hint" class="text-xs text-zinc-400">Haz clic en el mapa para colocar tu marcador</div>
+          <div class="flex items-center gap-2">
+            <button id="btn-guess" onclick="submitGuess()" disabled class="px-5 py-2 rounded-lg bg-emerald-600 disabled:bg-zinc-800 disabled:text-zinc-500 hover:bg-emerald-500 text-xs font-bold text-white transition shadow">
+              Adivinar Ubicación
+            </button>
+            <button id="btn-next" onclick="nextRound()" class="hidden px-5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-bold text-white transition shadow">
+              Siguiente Ronda →
+            </button>
+          </div>
+        </div>
+
+        <!-- Resultado de ronda -->
+        <div id="result-banner" class="hidden absolute bottom-16 left-4 right-4 bg-zinc-900/95 backdrop-blur border border-zinc-700 rounded-xl p-4 shadow-2xl z-20">
+          <div class="flex items-center justify-between mb-2">
+            <div>
+              <p class="text-[11px] uppercase tracking-wider text-zinc-400">Resultado de la ronda</p>
+              <h3 id="res-title" class="text-sm font-bold text-white">Ubicación</h3>
+            </div>
+            <div class="text-right">
+              <span id="res-points" class="text-xl font-extrabold text-emerald-400">+5000</span>
+              <span class="text-xs text-zinc-400 block">puntos</span>
+            </div>
+          </div>
+          <div class="w-full bg-zinc-800 h-2 rounded-full overflow-hidden mb-1.5">
+            <div id="res-bar" class="bg-emerald-500 h-full transition-all duration-500" style="width: 100%"></div>
+          </div>
+          <p id="res-dist" class="text-xs text-zinc-300">Desviación: 0 px</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- VISTA DE EDITOR -->
+    <div id="edit-view" class="hidden flex-1 flex flex-col md:flex-row h-full w-full">
+      <div class="w-full md:w-96 bg-zinc-900 border-b md:border-b-0 md:border-r border-zinc-800 flex flex-col h-1/2 md:h-full overflow-hidden">
+        <div class="p-4 border-b border-zinc-800 space-y-3 overflow-y-auto">
+          <div>
+            <h2 class="text-sm font-bold text-white">1. Ruta del archivo .dzi</h2>
+            <p class="text-[11px] text-zinc-400 mt-0.5">Ruta relativa dentro de tu carpeta/repo (ej: <code>map_data/default/base/layer0.dzi</code>):</p>
+            <div class="flex gap-1.5 mt-2">
+              <input id="dzi-path-input" type="text" value="map_data/default/base/layer0.dzi" class="flex-1 bg-zinc-950 border border-zinc-700 rounded px-2.5 py-1.5 text-xs text-zinc-200 focus:outline-none focus:border-emerald-500" />
+              <button onclick="changeDziSource()" class="px-3 py-1.5 rounded bg-zinc-800 hover:bg-zinc-700 text-xs font-medium">Cargar</button>
+            </div>
+          </div>
+
+          <div class="pt-2 border-t border-zinc-800">
+            <div class="flex items-center justify-between">
+              <h2 class="text-sm font-bold text-white">2. Capturas de Pantalla</h2>
+              <label class="cursor-pointer px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white transition">
+                + Añadir Fotos
+                <input type="file" accept="image/*" multiple onchange="handlePhotoUpload(event)" class="hidden" />
+              </label>
+            </div>
+            <div class="mt-2">
+              <label class="text-[11px] text-zinc-400 flex justify-between">
+                <span>Tolerancia de distancia:</span>
+                <span id="scale-label" class="text-emerald-400 font-semibold">3000 px</span>
+              </label>
+              <input id="distance-scale" type="range" min="300" max="15000" step="100" value="3000" oninput="updateScaleLabel()" class="w-full accent-emerald-500 mt-1" />
+            </div>
+          </div>
+        </div>
+
+        <div id="rounds-list" class="flex-1 overflow-y-auto p-3 space-y-2">
+          <p class="text-xs text-zinc-500 text-center py-8">Sube capturas del juego y luego haz clic en el mapa de la derecha para fijar su posición exacta.</p>
+        </div>
+      </div>
+
+      <div class="relative flex-1 h-1/2 md:h-full bg-zinc-950 flex flex-col">
+        <div id="osd-edit" class="flex-1 w-full h-full"></div>
+        <div class="bg-zinc-900 border-t border-zinc-800 px-4 py-2.5 text-xs text-zinc-300 flex items-center justify-between z-20">
+          <span id="edit-instruction">Selecciona una captura en la lista y haz clic en el mapa para fijar su posición real.</span>
+          <span id="edit-coords" class="font-mono text-[11px] text-zinc-400">x: -, y: -</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Pantalla Final -->
+    <div id="final-modal" class="hidden fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+      <div class="bg-zinc-900 border border-zinc-700 rounded-2xl max-w-md w-full p-6 text-center shadow-2xl">
+        <p class="text-xs uppercase tracking-widest text-emerald-400 font-bold mb-1">Partida Completada</p>
+        <h2 class="text-2xl font-extrabold text-white mb-4">Puntuación Final</h2>
+        <div class="bg-zinc-950 border border-zinc-800 rounded-xl p-4 mb-5">
+          <div id="final-score" class="text-4xl font-black text-amber-400">0</div>
+          <div id="final-max" class="text-xs text-zinc-400 mt-1">de 0 puntos posibles</div>
+        </div>
+        <button onclick="restartGame()" class="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-sm font-bold text-white transition">
+          Volver a Jugar
+        </button>
+      </div>
+    </div>
+
+  </main>
+
+  <script>
+    let dziUrl = 'map_data/base_top/layer0.dzi';
+    let rounds = [];
+    let currentRoundIdx = 0;
+    let totalScore = 0;
+    let selectedEditIdx = null;
+    let distanceScale = 3000;
+
+    let playViewer = null;
+    let editViewer = null;
+    let currentGuessImgPt = null;
+    let roundAnswered = false;
+
+    let guessPinEl = null;
+    let actualPinEl = null;
+    let editPinEl = null;
+
+    // Zoom/pan foto
+    let photoZoom = 1, photoPanX = 0, photoPanY = 0, isDraggingPhoto = false, startDragX = 0, startDragY = 0;
+
+    function createPinElement(type) {
+      const el = document.createElement('div');
+      el.className = `pin-marker ${type === 'guess' ? 'pin-guess' : 'pin-actual'}`;
+      return el;
+    }
+
+    function initViewers() {
+      playViewer = OpenSeadragon({
+        id: 'osd-play',
+        prefixUrl: 'openseadragon/images/',
+        tileSources: dziUrl,
+        showNavigationControl: true,
+        navigationControlAnchor: OpenSeadragon.ControlAnchor.TOP_RIGHT,
+        maxZoomPixelRatio: 2.5,
+        animationTime: 0.4,
+        gestureSettingsMouse: { clickToZoom: false, dblClickToZoom: true }
+      });
+
+      editViewer = OpenSeadragon({
+        id: 'osd-edit',
+        prefixUrl: 'openseadragon/images/',
+        tileSources: dziUrl,
+        showNavigationControl: true,
+        navigationControlAnchor: OpenSeadragon.ControlAnchor.TOP_RIGHT,
+        maxZoomPixelRatio: 2.5,
+        animationTime: 0.4,
+        gestureSettingsMouse: { clickToZoom: false, dblClickToZoom: true }
+      });
+
+      playViewer.addHandler('open', () => {
+        const status = document.getElementById('map-status');
+        status.textContent = `Mapa DZI cargado (${dziUrl})`;
+        status.className = 'text-[11px] text-emerald-400';
+      });
+
+      playViewer.addHandler('open-failed', () => {
+        const status = document.getElementById('map-status');
+        status.textContent = `No se encontró "${dziUrl}". Ajusta la ruta en Crear / Editar Retos.`;
+        status.className = 'text-[11px] text-amber-400';
+      });
+
+      // Clic en modo Jugar (solo si no hubo arrastre)
+      playViewer.addHandler('canvas-click', (ev) => {
+        if (!ev.quick || roundAnswered || rounds.length === 0) return;
+        const tiledImage = playViewer.world.getItemAt(0);
+        if (!tiledImage) return;
+
+        const viewportPt = playViewer.viewport.pointFromPixel(ev.position);
+        const imgPt = tiledImage.viewportToImageCoordinates(viewportPt);
+        currentGuessImgPt = { x: imgPt.x, y: imgPt.y };
+
+        placeOverlayPin(playViewer, 'guess', viewportPt);
+        document.getElementById('btn-guess').disabled = false;
+        document.getElementById('guess-hint').textContent = 'Marcador listo. Pulsa "Adivinar Ubicación" para confirmar.';
+      });
+
+      // Actualizar línea SVG al mover/hacer zoom en playViewer
+      playViewer.addHandler('animation', updateResultLine);
+      playViewer.addHandler('viewport-change', updateResultLine);
+
+      // Clic en modo Editor
+      editViewer.addHandler('canvas-click', (ev) => {
+        if (!ev.quick || selectedEditIdx === null || !rounds[selectedEditIdx]) return;
+        const tiledImage = editViewer.world.getItemAt(0);
+        if (!tiledImage) return;
+
+        const viewportPt = editViewer.viewport.pointFromPixel(ev.position);
+        const imgPt = tiledImage.viewportToImageCoordinates(viewportPt);
+
+        rounds[selectedEditIdx].x = Math.round(imgPt.x);
+        rounds[selectedEditIdx].y = Math.round(imgPt.y);
+
+        placeOverlayPin(editViewer, 'edit', viewportPt);
+        renderRoundsList();
+        document.getElementById('edit-coords').textContent = `x: ${rounds[selectedEditIdx].x}, y: ${rounds[selectedEditIdx].y}`;
+      });
+    }
+
+    function placeOverlayPin(viewer, kind, viewportPt) {
+      if (kind === 'guess') {
+        if (guessPinEl) viewer.removeOverlay(guessPinEl);
+        guessPinEl = createPinElement('guess');
+        viewer.addOverlay({ element: guessPinEl, location: viewportPt });
+      } else if (kind === 'actual') {
+        if (actualPinEl) viewer.removeOverlay(actualPinEl);
+        actualPinEl = createPinElement('actual');
+        viewer.addOverlay({ element: actualPinEl, location: viewportPt });
+      } else if (kind === 'edit') {
+        if (editPinEl) viewer.removeOverlay(editPinEl);
+        editPinEl = createPinElement('actual');
+        viewer.addOverlay({ element: editPinEl, location: viewportPt });
+      }
+    }
+
+    function changeDziSource() {
+      const val = document.getElementById('dzi-path-input').value.trim();
+      if (!val) return;
+      dziUrl = val;
+      playViewer.open(dziUrl);
+      editViewer.open(dziUrl);
+    }
+
+    function switchMode(mode) {
+      const playView = document.getElementById('play-view');
+      const editView = document.getElementById('edit-view');
+      const tabPlay = document.getElementById('tab-play');
+      const tabEdit = document.getElementById('tab-edit');
+
+      if (mode === 'play') {
+        playView.classList.remove('hidden');
+        editView.classList.add('hidden');
+        tabPlay.className = 'px-3.5 py-1.5 rounded-md text-xs font-semibold bg-emerald-600 text-white transition';
+        tabEdit.className = 'px-3.5 py-1.5 rounded-md text-xs font-semibold text-zinc-400 hover:text-white transition';
+        startPlaySession();
+      } else {
+        playView.classList.add('hidden');
+        editView.classList.remove('hidden');
+        tabEdit.className = 'px-3.5 py-1.5 rounded-md text-xs font-semibold bg-emerald-600 text-white transition';
+        tabPlay.className = 'px-3.5 py-1.5 rounded-md text-xs font-semibold text-zinc-400 hover:text-white transition';
+        renderRoundsList();
+      }
+    }
+
+    function handlePhotoUpload(event) {
+      const files = Array.from(event.target.files);
+      files.forEach((file) => {
+        const reader = new FileReader();
+        reader.onload = (e) => {
+          const img = new Image();
+          img.onload = () => {
+            const maxW = 1600;
+            let w = img.width, h = img.height;
+            if (w > maxW) {
+              h = Math.round(h * (maxW / w));
+              w = maxW;
+            }
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+            const compressed = canvas.toDataURL('image/jpeg', 0.85);
+
+            rounds.push({
+              id: Date.now() + Math.random(),
+              title: file.name.replace(/\.[^/.]+$/, ''),
+              image: compressed,
+              x: null,
+              y: null
+            });
+
+            if (selectedEditIdx === null) selectedEditIdx = rounds.length - 1;
+            renderRoundsList();
+            selectEditRound(rounds.length - 1);
+          };
+          img.src = e.target.result;
+        };
+        reader.readAsDataURL(file);
+      });
+      event.target.value = '';
+    }
+
+    function renderRoundsList() {
+      const list = document.getElementById('rounds-list');
+      if (rounds.length === 0) {
+        list.innerHTML = '<p class="text-xs text-zinc-500 text-center py-8">No hay capturas aún. Pulsa "+ Añadir Fotos".</p>';
+        return;
+      }
+
+      list.innerHTML = rounds.map((r, idx) => {
+        const isSelected = idx === selectedEditIdx;
+        const hasCoords = r.x !== null && r.y !== null;
+        return `
+          <div onclick="selectEditRound(${idx})" class="flex items-center gap-2.5 p-2 rounded-lg border cursor-pointer transition ${isSelected ? 'bg-zinc-800 border-emerald-500' : 'bg-zinc-950 border-zinc-800 hover:border-zinc-700'}">
+            <img src="${r.image}" class="w-14 h-10 object-cover rounded bg-black shrink-0" />
+            <div class="flex-1 min-w-0">
+              <input type="text" value="${r.title}" onclick="event.stopPropagation()" onchange="rounds[${idx}].title = this.value" class="w-full bg-transparent text-xs font-semibold text-white focus:outline-none border-b border-transparent focus:border-emerald-500" />
+              <p class="text-[10px] mt-0.5 ${hasCoords ? 'text-emerald-400' : 'text-amber-400'}">
+                ${hasCoords ? `✓ Ubicación (${r.x}, ${r.y})` : '⚠ Falta marcar en el mapa'}
+              </p>
+            </div>
+            <button onclick="event.stopPropagation(); deleteRound(${idx})" class="text-zinc-500 hover:text-red-400 px-1.5 text-xs">✕</button>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function selectEditRound(idx) {
+      selectedEditIdx = idx;
+      renderRoundsList();
+      const r = rounds[idx];
+      if (!r) return;
+      document.getElementById('edit-instruction').textContent = `Editando "${r.title}": haz clic en el mapa para fijar su posición.`;
+      const tiledImage = editViewer.world.getItemAt(0);
+      if (r.x !== null && r.y !== null && tiledImage) {
+        const vp = tiledImage.imageToViewportCoordinates(r.x, r.y);
+        placeOverlayPin(editViewer, 'edit', vp);
+        editViewer.viewport.panTo(vp);
+        document.getElementById('edit-coords').textContent = `x: ${r.x}, y: ${r.y}`;
+      } else {
+        if (editPinEl) { editViewer.removeOverlay(editPinEl); editPinEl = null; }
+        document.getElementById('edit-coords').textContent = 'x: -, y: -';
+      }
+    }
+
+    function deleteRound(idx) {
+      rounds.splice(idx, 1);
+      if (selectedEditIdx >= rounds.length) selectedEditIdx = rounds.length - 1;
+      if (selectedEditIdx < 0) selectedEditIdx = null;
+      renderRoundsList();
+    }
+
+    function updateScaleLabel() {
+      distanceScale = parseInt(document.getElementById('distance-scale').value, 10);
+      document.getElementById('scale-label').textContent = `${distanceScale} px`;
+    }
+
+    function getValidRounds() {
+      return rounds.filter(r => r.x !== null && r.y !== null);
+    }
+
+    function startPlaySession() {
+      const valid = getValidRounds();
+      const photoEl = document.getElementById('round-photo');
+      const noMsg = document.getElementById('no-rounds-msg');
+      const hud = document.getElementById('play-hud');
+      const controls = document.getElementById('photo-controls');
+
+      if (valid.length === 0) {
+        photoEl.classList.add('hidden');
+        hud.classList.add('hidden');
+        controls.classList.add('hidden');
+        noMsg.classList.remove('hidden');
+        return;
+      }
+
+      noMsg.classList.add('hidden');
+      photoEl.classList.remove('hidden');
+      hud.classList.remove('hidden');
+      controls.classList.remove('hidden');
+
+      currentRoundIdx = 0;
+      totalScore = 0;
+      loadRound(0);
+    }
+
+    function loadRound(idx) {
+      const valid = getValidRounds();
+      const round = valid[idx];
+      roundAnswered = false;
+      currentGuessImgPt = null;
+
+      if (guessPinEl) { playViewer.removeOverlay(guessPinEl); guessPinEl = null; }
+      if (actualPinEl) { playViewer.removeOverlay(actualPinEl); actualPinEl = null; }
+      document.getElementById('result-line').classList.add('hidden');
+
+      document.getElementById('round-photo').src = round.image;
+      resetPhotoTransform();
+
+      document.getElementById('hud-round').textContent = `${idx + 1}/${valid.length}`;
+      document.getElementById('hud-score').textContent = totalScore;
+      document.getElementById('btn-guess').disabled = true;
+      document.getElementById('btn-guess').classList.remove('hidden');
+      document.getElementById('btn-next').classList.add('hidden');
+      document.getElementById('result-banner').classList.add('hidden');
+      document.getElementById('guess-hint').textContent = 'Haz clic en el mapa para colocar tu marcador';
+
+      playViewer.viewport.goHome();
+    }
+
+    function submitGuess() {
+      if (!currentGuessImgPt || roundAnswered) return;
+      roundAnswered = true;
+
+      const valid = getValidRounds();
+      const round = valid[currentRoundIdx];
+      const dx = currentGuessImgPt.x - round.x;
+      const dy = currentGuessImgPt.y - round.y;
+      const pixelDist = Math.hypot(dx, dy);
+
+      const perfectThreshold = Math.max(25, distanceScale * 0.02);
+      const points = pixelDist <= perfectThreshold
+        ? 5000
+        : Math.round(5000 * Math.exp(-pixelDist / distanceScale));
+
+      totalScore += points;
+      document.getElementById('hud-score').textContent = totalScore;
+
+      const tiledImage = playViewer.world.getItemAt(0);
+      if (tiledImage) {
+        const actualVp = tiledImage.imageToViewportCoordinates(round.x, round.y);
+        const guessVp = tiledImage.imageToViewportCoordinates(currentGuessImgPt.x, currentGuessImgPt.y);
+        placeOverlayPin(playViewer, 'actual', actualVp);
+
+        const bounds = new OpenSeadragon.Rect(
+          Math.min(actualVp.x, guessVp.x) - 0.05,
+          Math.min(actualVp.y, guessVp.y) - 0.05,
+          Math.abs(actualVp.x - guessVp.x) + 0.1,
+          Math.abs(actualVp.y - guessVp.y) + 0.1
+        );
+        playViewer.viewport.fitBounds(bounds);
+        updateResultLine();
+      }
+
+      document.getElementById('res-title').textContent = round.title;
+      document.getElementById('res-points').textContent = `+${points}`;
+      document.getElementById('res-bar').style.width = `${(points / 5000) * 100}%`;
+      document.getElementById('res-dist').textContent = `Desviación: ${Math.round(pixelDist)} px en el mapa`;
+      document.getElementById('result-banner').classList.remove('hidden');
+
+      document.getElementById('btn-guess').classList.add('hidden');
+      const btnNext = document.getElementById('btn-next');
+      btnNext.textContent = currentRoundIdx + 1 < valid.length ? 'Siguiente Ronda →' : 'Ver Puntuación Final';
+      btnNext.classList.remove('hidden');
+    }
+
+    function updateResultLine() {
+      const line = document.getElementById('result-line');
+      if (!roundAnswered || !currentGuessImgPt) {
+        line.classList.add('hidden');
+        return;
+      }
+      const valid = getValidRounds();
+      const round = valid[currentRoundIdx];
+      const tiledImage = playViewer.world.getItemAt(0);
+      if (!round || !tiledImage) return;
+
+      const p1 = playViewer.viewport.pixelFromPoint(tiledImage.imageToViewportCoordinates(currentGuessImgPt.x, currentGuessImgPt.y), true);
+      const p2 = playViewer.viewport.pixelFromPoint(tiledImage.imageToViewportCoordinates(round.x, round.y), true);
+
+      line.setAttribute('x1', p1.x);
+      line.setAttribute('y1', p1.y);
+      line.setAttribute('x2', p2.x);
+      line.setAttribute('y2', p2.y);
+      line.classList.remove('hidden');
+    }
+
+    function nextRound() {
+      const valid = getValidRounds();
+      if (currentRoundIdx + 1 < valid.length) {
+        currentRoundIdx++;
+        loadRound(currentRoundIdx);
+      } else {
+        document.getElementById('final-score').textContent = totalScore;
+        document.getElementById('final-max').textContent = `de ${valid.length * 5000} puntos posibles`;
+        document.getElementById('final-modal').classList.remove('hidden');
+      }
+    }
+
+    function restartGame() {
+      document.getElementById('final-modal').classList.add('hidden');
+      startPlaySession();
+    }
+
+    function exportJSON() {
+      const payload = {
+        version: 1,
+        dziUrl: dziUrl,
+        distanceScale: distanceScale,
+        rounds: rounds
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'retos.json';
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    function importJSON(event) {
+      const file = event.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        try {
+          loadPackData(JSON.parse(e.target.result));
+          alert(`Pack cargado con ${rounds.length} rondas.`);
+        } catch (err) {
+          alert('Error al leer retos.json');
+        }
+      };
+      reader.readAsText(file);
+      event.target.value = '';
+    }
+
+    function loadPackData(data) {
+      if (data.dziUrl && data.dziUrl !== dziUrl) {
+        dziUrl = data.dziUrl;
+        document.getElementById('dzi-path-input').value = dziUrl;
+        playViewer.open(dziUrl);
+        editViewer.open(dziUrl);
+      }
+      if (data.distanceScale) {
+        distanceScale = data.distanceScale;
+        document.getElementById('distance-scale').value = distanceScale;
+        updateScaleLabel();
+      }
+      if (Array.isArray(data.rounds)) {
+        rounds = data.rounds;
+        selectedEditIdx = rounds.length > 0 ? 0 : null;
+      }
+      renderRoundsList();
+      startPlaySession();
+    }
+
+    async function autoLoadRetos() {
+      try {
+        const res = await fetch('retos.json');
+        if (res.ok) {
+          loadPackData(await res.json());
+        }
+      } catch (e) {}
+    }
+
+    // Zoom/pan foto
+    const photoViewport = document.getElementById('photo-viewport');
+    const roundPhoto = document.getElementById('round-photo');
+
+    function updatePhotoTransform() {
+      roundPhoto.style.transform = `translate(${photoPanX}px, ${photoPanY}px) scale(${photoZoom})`;
+    }
+    function zoomPhoto(f) {
+      photoZoom = Math.min(6, Math.max(0.5, photoZoom * f));
+      updatePhotoTransform();
+    }
+    function resetPhotoTransform() {
+      photoZoom = 1; photoPanX = 0; photoPanY = 0;
+      updatePhotoTransform();
+    }
+    photoViewport.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      zoomPhoto(e.deltaY < 0 ? 1.15 : 0.87);
+    }, { passive: false });
+    photoViewport.addEventListener('mousedown', (e) => {
+      if (e.target.tagName === 'BUTTON') return;
+      isDraggingPhoto = true;
+      startDragX = e.clientX - photoPanX;
+      startDragY = e.clientY - photoPanY;
+    });
+    window.addEventListener('mousemove', (e) => {
+      if (!isDraggingPhoto) return;
+      photoPanX = e.clientX - startDragX;
+      photoPanY = e.clientY - startDragY;
+      updatePhotoTransform();
+    });
+    window.addEventListener('mouseup', () => { isDraggingPhoto = false; });
+
+    window.addEventListener('DOMContentLoaded', () => {
+      initViewers();
+      autoLoadRetos();
+    });
+  </script>
+</body>
+</html>
